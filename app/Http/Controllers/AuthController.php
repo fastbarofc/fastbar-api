@@ -31,7 +31,11 @@ class AuthController extends Controller
 
         $token = $user->createToken('Laravel Password Grant Client')->accessToken;
 
-        $permissions = $user->getPermissionsViaRoles()->pluck('slug')->toArray() ?? [];
+        $user->touchLastSeen();
+
+        app(\App\Services\ActivityHistoryService::class)->logLogin($user);
+
+        $permissions = $user->effectivePermissions()->pluck('slug')->toArray() ?? [];
 
         $collaboratorCompanies = [];
         if ($user->collaborator) {

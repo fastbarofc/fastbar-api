@@ -14,10 +14,14 @@ use Illuminate\Support\Collection;
  */
 class EventDrinkMenuService
 {
-    public function addFolder(int $eventId, Kit $kit): EventKit
+    /**
+     * $selected = true: os drinks já entram marcados (aditivo de cardápio, em que o cliente
+     * escolheu a pasta inteira). Na tela do menu do evento entram desmarcados para a pessoa marcar.
+     */
+    public function addFolder(int $eventId, Kit $kit, bool $selected = false): EventKit
     {
         $eventKit = EventKit::find($this->folderFor(null, $kit, $eventId));
-        $this->copyChildren($kit, $eventKit);
+        $this->copyChildren($kit, $eventKit, $selected);
 
         return $eventKit;
     }
@@ -79,7 +83,10 @@ class EventDrinkMenuService
                     $folderPath = $path === '' ? $folder->name : "{$path} > {$folder->name}";
 
                     return [
-                        ...$folder->products->sortBy('pivot.ordination')->map(fn (Product $product) => [
+                        ...$folder->products
+                            // Só o que está no menu: marcado em Básico ou como Opcional
+                            ->filter(fn (Product $product) => (bool) ($product->pivot->selected ?? true) || (bool) $product->pivot->optional)
+                            ->sortBy('pivot.ordination')->map(fn (Product $product) => [
                             'event_kit_id' => $folder->id,
                             'product_id' => $product->id,
                             'name' => $product->name,
@@ -138,7 +145,7 @@ class EventDrinkMenuService
         return $eventKit->id;
     }
 
-    private function copyChildren(?Kit $kit, EventKit $eventKit): void
+    private function copyChildren(?Kit $kit, EventKit $eventKit, bool $selected = false): void
     {
         if (!$kit || !$kit->has_children) {
             return;
@@ -149,6 +156,10 @@ class EventDrinkMenuService
                 $product = Product::find($child['data']['id']);
 
                 if ($eventKit->products()->where('products.id', $product->id)->exists()) {
+                    if ($selected) {
+                        // Drink que já estava no menu, desmarcado: o aditivo escolheu a pasta inteira, então marca
+                        $eventKit->products()->updateExistingPivot($product->id, ['selected' => true]);
+                    }
                     continue;
                 }
 
@@ -159,6 +170,9 @@ class EventDrinkMenuService
                     'optional' => $kitProduct ? ($kitProduct->pivot->optional ?? false) : ($child['data']['optional'] ?? false),
                     'checklist' => $kitProduct ? ($kitProduct->pivot->checklist ?? false) : ($child['data']['checklist'] ?? false),
                     'observation' => $kitProduct ? ($kitProduct->pivot->observation ?? null) : ($child['data']['observation'] ?? null),
+                    // Entra desmarcado: no evento a pessoa marca em "Básico" só os drinks que quer (igual aos itens de buffet do Parthenon).
+                    // No aditivo de cardápio a pasta inteira foi escolhida, então entra marcado.
+                    'selected' => $selected,
                 ]);
                 continue;
             }
@@ -180,11 +194,18 @@ class EventDrinkMenuService
                 $data['observation'] = $child['data']['observation'] ?? null;
             }
 
-            $data['ordination'] = EventKit::where('event_kit_id', $data['event_kit_id'])->where('event_id', $data['event_id'])->get()->count() + 1;
-            $newEventKit = EventKit::create($data);
+            // Pasta adicionada de novo: reaproveita a subpasta que o evento já tem (não duplica)
+            $newEventKit = EventKit::where('event_kit_id', $data['event_kit_id'])->where('event_id', $data['event_id'])->where('name', $data['name'])->first();
+            if (!$newEventKit) {
+                $data['ordination'] = EventKit::where('event_kit_id', $data['event_kit_id'])->where('event_id', $data['event_id'])->get()->count() + 1;
+                // Subpasta entra desmarcada; marcar um drink dentro dela marca a pasta
+                $data['selected'] = $selected;
+                unset($data['id'], $data['type'], $data['custom_item']);
+                $newEventKit = EventKit::create($data);
+            }
 
             if ($originalKit && $originalKit->has_children) {
-                $this->copyChildren($originalKit, $newEventKit);
+                $this->copyChildren($originalKit, $newEventKit, $selected);
             }
         }
     }

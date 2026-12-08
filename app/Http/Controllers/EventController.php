@@ -50,6 +50,7 @@ use App\Http\Requests\GenerateEventProposalRequest;
 use App\Services\FileService;
 use App\Services\EventHistoryService;
 use App\Services\EventContractService;
+use App\Services\EventDocumentService;
 use App\Services\EventProposalService;
 use App\Http\Resources\EventHistoryResource;
 use Carbon\Carbon;
@@ -69,15 +70,14 @@ class EventController extends Controller
 
     public function index(Request $request)
     {
-        $query = Event::where('is_draft', false)->with([
+        $query = Event::light()->where('is_draft', false)->with([
             'eventStatus',
             'eventPlace',
             'client',
             'eventType',
             'collaborator',
-            'eventKits',
             'companies'
-        ]);
+        ])->withExists('eventKits');
 
         if ($request->input('filter_by')) {
             $filterable = $request->input('filter_by');
@@ -161,12 +161,18 @@ class EventController extends Controller
     {
         $disconsideredStatusId = EventStatus::whereIn('slug', ['descartado', 'cancelado', 'fechou-com-o-concorrente'])->get()->pluck('id');
 
-        $query = Event::query()->whereNotIn('event_status_id', $disconsideredStatusId);
+        $query = Event::query()->light()->whereNotIn('event_status_id', $disconsideredStatusId);
 
         $start = $request->start ? Carbon::parse($request->start)->setHour(0)->setMinute(0)->setSecond(0) : Carbon::now()->startOfWeek(0);
         $end = $request->end ? Carbon::parse($request->end)->setHour(23)->setMinute(59)->setSecond(59) : Carbon::now()->endOfWeek(0);
 
         $query->whereDate('date', '>=', $start)->whereDate('date', '<', $end);
+
+        // Tela Início: só os eventos em que o usuário logado é o responsável.
+        if ($request->boolean('mine')) {
+            $userId = $request->user()->id;
+            $query->whereHas('collaborator', fn ($q) => $q->where('user_id', $userId));
+        }
 
         // Eager loading de tudo que o EventCalendarResource usa: evita N+1 e
         // permite montar o modal de detalhes sem nenhuma requisicao adicional.
@@ -1122,9 +1128,10 @@ class EventController extends Controller
                 'dpi' => 96,
             ]);
 
-            $event->proposals()->create(['data' => $proposal, 'user_id' => auth()->id()]);
+            $saved = $event->proposals()->create(['data' => $proposal, 'user_id' => auth()->id()]);
+            $document = EventDocumentService::record($event, 'orcamento', $pdfUrl, 'proposal', $saved->id);
 
-            return response()->json(['pdf_url' => $pdfUrl]);
+            return response()->json(['pdf_url' => $pdfUrl, 'document_id' => $document?->id]);
         } catch (\Exception $e) {
             return response()->json(['error' => 'Erro ao gerar PDF: ' . $e->getMessage()], 500);
         }
@@ -1213,6 +1220,30 @@ class EventController extends Controller
 
         try {
             $pdfUrl = FileService::generatePdf($viewContent, $fileName);
+            return response()->json(['pdf_url' => $pdfUrl]);
+        } catch (\Exception $e) {
+            return response()->json(['error' => 'Erro ao gerar PDF: ' . $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * Botão "Fechamento do evento" da aba Fechamento: mesmo relatório do Parthenon
+     * (dados do evento e do cliente, resumo, pagamentos, parcelas em aberto e saldo).
+     */
+    public function generateClosingStatement(Event $event)
+    {
+        $closing = \App\Services\EventClosingService::data($event);
+        $brand = EventContractService::brandAssets();
+        $viewContent = view('/pdfs/event-closing-pdf', compact('closing', 'brand'));
+
+        try {
+            $pdfUrl = FileService::generatePdf($viewContent, \App\Services\EventClosingService::fileName($event), null, null, [
+                'margin-top' => '0',
+                'margin-bottom' => '12mm',
+                'margin-left' => '14mm',
+                'margin-right' => '14mm',
+            ]);
+
             return response()->json(['pdf_url' => $pdfUrl]);
         } catch (\Exception $e) {
             return response()->json(['error' => 'Erro ao gerar PDF: ' . $e->getMessage()], 500);
@@ -1326,9 +1357,10 @@ class EventController extends Controller
             return response()->json(['error' => 'Erro ao gerar PDF: ' . $e->getMessage()], 500);
         }
 
-        Contract::recordVersion($event, EventContractService::snapshot($event, $contract), implode("\n", $contract['sections']));
+        $version = Contract::recordVersion($event, EventContractService::snapshot($event, $contract), implode("\n", $contract['sections']));
+        $document = EventDocumentService::record($event, 'contrato', $pdfUrl, 'contract', $version->id);
 
-        return response()->json(['pdf_url' => $pdfUrl]);
+        return response()->json(['pdf_url' => $pdfUrl, 'document_id' => $document?->id]);
     }
 
     public function generateMenu(Event $event)
