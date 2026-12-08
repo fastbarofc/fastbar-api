@@ -69,4 +69,16 @@ class ErrosCorrigidosTest extends RegressaoTestCase
             ->assertStatus(422)
             ->assertJsonValidationErrors(['email']);
     }
+
+    /** 2026-12-08: gerar o contrato quebrava depois do PDF (a versão do contrato usa uuid e o documento só aceitava número). */
+    public function test_documento_do_contrato_guarda_a_versao_com_uuid(): void
+    {
+        $event = $this->evento();
+        $uuid = (string) \Illuminate\Support\Str::uuid();
+
+        $document = \App\Services\EventDocumentService::record($event, 'contrato', null, 'contract', $uuid);
+
+        $this->assertNotNull($document);
+        $this->assertSame($uuid, $document->fresh()->source_id);
+    }
 }

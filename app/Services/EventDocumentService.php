@@ -29,7 +29,7 @@ class EventDocumentService
      * Cria a linha do histórico e copia o PDF recém-gerado para um arquivo só
      * deste documento (o gerador sobrescreve sempre o mesmo nome de arquivo).
      */
-    public static function record(Event $event, string $type, ?string $pdfUrl, ?string $sourceType = null, ?int $sourceId = null, ?string $observation = null): ?EventDocument
+    public static function record(Event $event, string $type, ?string $pdfUrl, ?string $sourceType = null, int|string|null $sourceId = null, ?string $observation = null): ?EventDocument
     {
         try {
             $event = $event->fresh(['eventPlace', 'eventBatches']);
