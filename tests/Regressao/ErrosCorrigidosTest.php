@@ -81,4 +81,26 @@ class ErrosCorrigidosTest extends RegressaoTestCase
         $this->assertNotNull($document);
         $this->assertSame($uuid, $document->fresh()->source_id);
     }
+
+    /** 2026-12-08: no aditivo de cardápio com o plano inteiro, os drinks do plano entravam desmarcados e sumiam do aditivo e do contrato. */
+    public function test_aditivo_com_plano_inteiro_marca_os_drinks_inclusive_os_que_ja_estavam_desmarcados(): void
+    {
+        $event = $this->evento();
+        $plan = \App\Models\Kit::create(['name' => 'Plano Fast']);
+        $mojito = \App\Models\Product::create(['name' => 'Mojito']);
+        $gin = \App\Models\Product::create(['name' => 'Gin tônica']);
+        $plan->products()->attach($mojito, ['ordination' => 1]);
+        $plan->products()->attach($gin, ['ordination' => 2]);
+        $menu = app(\App\Services\EventDrinkMenuService::class);
+
+        // Na tela do menu do evento a pasta entra com os drinks desmarcados (como no Parthenon)
+        $folder = $menu->addFolder($event->id, $plan);
+        $this->assertSame([], collect($menu->drinks($event->id))->pluck('name')->all());
+
+        // No aditivo, o plano inteiro escolhido marca todos
+        $menu->addFolder($event->id, $plan, selected: true);
+        $this->assertSame(['Mojito', 'Gin tônica'], collect($menu->drinks($event->id))->pluck('name')->all());
+        $this->assertSame(1, \App\Models\EventKit::where('event_id', $event->id)->count());
+        $this->assertSame($folder->id, \App\Models\EventKit::where('event_id', $event->id)->value('id'));
+    }
 }

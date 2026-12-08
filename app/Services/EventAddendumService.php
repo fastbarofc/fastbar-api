@@ -168,7 +168,7 @@ class EventAddendumService
             $kit = Kit::findOrFail($selection['kit_id']);
 
             if (empty($selection['product_id'])) {
-                $this->drinkMenu->addFolder($event->id, $kit);
+                $this->drinkMenu->addFolder($event->id, $kit, selected: true);
                 continue;
             }
 
