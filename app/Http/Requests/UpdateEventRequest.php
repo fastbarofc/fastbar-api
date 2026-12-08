@@ -30,7 +30,7 @@ class UpdateEventRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'name'               => 'nullable|string|max:255',
+            'name'               => 'nullable|string|max:191',
             'event_type_id'      => 'nullable|exists:event_types,id',
             'event_place_id'     => 'nullable|exists:event_places,id',
             'lease'              => 'nullable|numeric|min:0',
@@ -60,7 +60,7 @@ class UpdateEventRequest extends FormRequest
             'legal_representatives.*'          => 'nullable|exists:clients,id',
             'min_guests' => 'nullable|integer|min:1',
             'is_medicine' => 'nullable|boolean',
-            'old_system_id' => 'nullable',
+            'old_system_id' => 'nullable|integer|min:1',
             'post_event_consumption_report' => 'nullable|string',
             'post_event_consumption_report_file_id' => 'nullable|exists:files,id',
             'post_event_consumption_report_file_name' => 'nullable|string|max:255',
@@ -75,7 +75,7 @@ class UpdateEventRequest extends FormRequest
     {
         return [
             'name.string' => 'O campo nome deve ser uma string',
-            'name.max' => 'O campo nome deve ter no máximo 255 caracteres.',
+            'name.max' => 'O campo nome deve ter no máximo 191 caracteres.',
             'event_type_id.exists' => 'O campo tipo de evento deve ser um tipo válido.',
             'event_place_id.exists' => 'O campo local do evento deve ser um local válido.',
             'lease.string' => 'O campo aluguel deve ser uma string',
@@ -103,6 +103,8 @@ class UpdateEventRequest extends FormRequest
             'legal_representatives.*.exists' => 'O campo ID do representante legal deve ser um ID válido.',
             'min_guests.integer' => 'O campo convidados mínimos deve conter apenas números inteiros',
             'min_guests.min' => 'O campo convidados mínimos deve conter pelo menos 1 convidado',
+            'old_system_id.integer' => 'O ID do sistema antigo deve conter apenas números.',
+            'old_system_id.min' => 'O ID do sistema antigo deve ser maior que zero.',
             'glass_cup_hours.integer' => 'As horas com copo de vidro devem ser um número inteiro',
             'glass_cup_hours.max' => 'As horas com copo de vidro não podem passar de 24',
             'guests_per_bartender.integer' => 'O número de convidados por barman deve ser um número inteiro',

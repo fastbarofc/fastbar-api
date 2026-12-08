@@ -82,7 +82,7 @@ class FinancialReportController extends Controller
     /**
      * Estoque de bebidas para o ARM: por produto, a quantidade no fim do mês do documento e no fim do mês anterior,
      * o valor unitário (custo médio do estoque, ou o valor do produto) e a categoria (grupo do produto).
-     * A quantidade numa data = saldo atual − entradas depois da data + saídas depois da data.
+     * A quantidade numa data = soma das movimentações do estoque até aquela data.
      */
     public function armStock(Request $request)
     {
@@ -90,31 +90,31 @@ class FinancialReportController extends Controller
         $end = Carbon::create($year, $month, 1)->endOfMonth();
         $prevEnd = Carbon::create($year, $month, 1)->subDay()->endOfDay();
 
-        $levels = \App\Models\StockLevel::query()
-            ->selectRaw('product_id, SUM(current_quantity) as qty, SUM(total_value) as total_value')
+        // Estoque novo da Fast Bar: cada movimentação guarda a quantidade com sinal (entrada +, saída -).
+        // A quantidade numa data é a soma das movimentações até ela; o valor unitário é o custo médio das compras.
+        $ledger = app(\App\Services\Stock\StockLedger::class);
+        $balanceAt = fn (Carbon $date) => \App\Models\StockMovement::query()
+            ->where('created_at', '<=', $date)
             ->groupBy('product_id')
-            ->get()
-            ->keyBy('product_id');
-        $after = fn (Carbon $date) => \App\Models\StockMovement::query()
-            ->where('created_at', '>', $date)
-            ->selectRaw("product_id, SUM(CASE WHEN type = 'in' THEN quantity ELSE -quantity END) as net")
-            ->groupBy('product_id')
-            ->pluck('net', 'product_id');
-        $afterEnd = $after($end);
-        $afterPrev = $after($prevEnd);
+            ->selectRaw('product_id, SUM(quantity) as qty')
+            ->pluck('qty', 'product_id');
+        $atEnd = $balanceAt($end);
+        $atPrev = $balanceAt($prevEnd);
+        $averages = $ledger->averagePrices();
 
         $products = \App\Models\Product::query()
             ->with('productGroup:id,name')
-            ->whereIn('id', $levels->keys())
+            ->whereIn('id', $atEnd->keys()->merge($atPrev->keys())->unique()->values())
             ->get(['id', 'name', 'value', 'product_group_id']);
 
         $rows = [];
         foreach ($products as $p) {
-            $level = $levels[$p->id];
-            $qtyNow = (float) $level->qty;
-            $unit = $qtyNow > 0 && (float) $level->total_value > 0 ? (float) $level->total_value / $qtyNow : (float) $p->value;
-            $cur = $qtyNow - (float) ($afterEnd[$p->id] ?? 0);
-            $prev = $qtyNow - (float) ($afterPrev[$p->id] ?? 0);
+            $unit = (float) ($averages[$p->id] ?? $p->value ?? 0);
+            $cur = (float) ($atEnd[$p->id] ?? 0);
+            $prev = (float) ($atPrev[$p->id] ?? 0);
+            if (round($cur, 3) == 0 && round($prev, 3) == 0) {
+                continue;
+            }
             $rows[] = [
                 'name' => $p->name,
                 'category' => $p->productGroup?->name ?? 'Outros',
