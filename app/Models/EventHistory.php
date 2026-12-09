@@ -13,6 +13,7 @@ class EventHistory extends Model
         'event_id',
         'user_id',
         'event_addendum_id',
+        'addendum_code',
         'action',
         'changes',
     ];

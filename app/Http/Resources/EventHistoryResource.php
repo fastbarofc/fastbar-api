@@ -18,8 +18,8 @@ class EventHistoryResource extends JsonResource
             'id' => $this->id,
             'event_id' => $this->event_id,
             'action' => $this->action,
-            'action_label' => $this->addendum ? "Aditivo {$this->addendum->code}" : $this->getActionLabel($this->action),
-            'addendum_code' => $this->addendum?->code,
+            'action_label' => $this->addendumLabel() ?? $this->getActionLabel($this->action),
+            'addendum_code' => $this->addendum_code,
             'changes' => $this->formatChanges($this->changes ?? []),
             'changes_summary' => $this->getChangesSummary($this->changes ?? []),
             'created_at' => $this->created_at?->format('Y-m-d H:i:s'),
@@ -43,6 +43,15 @@ class EventHistoryResource extends JsonResource
                 ],
             ],
         ];
+    }
+
+    private function addendumLabel(): ?string
+    {
+        if (!$this->addendum_code) {
+            return null;
+        }
+
+        return "Aditivo {$this->addendum_code}" . ($this->action === 'deleted' ? ' excluído' : '');
     }
 
     /**

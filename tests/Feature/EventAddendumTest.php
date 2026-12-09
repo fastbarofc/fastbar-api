@@ -8,6 +8,7 @@ use App\Models\Client;
 use App\Models\Event;
 use App\Models\EventAddendum;
 use App\Models\EventBatch;
+use App\Models\EventDocument;
 use App\Models\EventHistory;
 use App\Models\EventKit;
 use App\Models\EventStatus;
@@ -17,6 +18,8 @@ use App\Models\User;
 use App\Services\EventAddendumService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\File;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class EventAddendumTest extends TestCase
@@ -243,6 +246,92 @@ class EventAddendumTest extends TestCase
         $this->postJson("/api/events/{$other->id}/addendums/{$addendum->id}/pdf")->assertNotFound();
     }
 
+    public function test_deleting_the_last_addendum_undoes_its_values_and_frees_its_number(): void
+    {
+        $this->actingAs($this->userAllowedToDelete(), 'api');
+        $event = $this->createEvent();
+
+        $this->postJson("/api/events/{$event->id}/addendums", ['types' => ['guests'], 'guests_added' => 10])->assertCreated();
+        $this->postJson("/api/events/{$event->id}/addendums", [
+            'types' => ['unit_price', 'guests', 'value', 'service'],
+            'unit_price' => 120,
+            'guests_added' => 20,
+            'value_added' => 500,
+            'services' => [['description' => 'Bar de café', 'value' => 300]],
+        ])->assertCreated();
+        $last = EventAddendum::where('number', 2)->sole();
+
+        $this->getJson("/api/events/{$event->id}/addendums")->assertJsonPath('context.can_delete', true);
+
+        $this->deleteJson("/api/events/{$event->id}/addendums/{$last->id}")->assertNoContent();
+
+        $event->refresh();
+        $this->assertModelMissing($last);
+        $this->assertEquals(110, $event->event_guests);
+        $this->assertEquals(100, $event->guest_unit_value);
+        $this->assertEquals(0, $event->addendum_value);
+        $this->assertEquals(11000, $event->buffet_value);
+        $this->assertEquals(11000, $event->sub_total);
+        $this->assertEquals(11200, $event->total_value);
+        $this->assertSame(1, EventDocument::withTrashed()->where('type', 'aditivo')->count());
+
+        $this->getJson("/api/events/{$event->id}/history")
+            ->assertOk()
+            ->assertJsonPath('data.0.action_label', "Aditivo {$event->id}-2 excluído")
+            ->assertJsonPath('data.1.action_label', "Aditivo {$event->id}-2")
+            ->assertJsonPath('data.2.action_label', "Aditivo {$event->id}-1");
+
+        $this->postJson("/api/events/{$event->id}/addendums", ['notes' => 'Balcão preto'])
+            ->assertCreated()
+            ->assertJsonPath('code', "{$event->id}-2");
+        $this->assertSame(2, EventDocument::where('type', 'aditivo')->max('number'));
+    }
+
+    public function test_only_the_last_addendum_of_the_event_can_be_deleted(): void
+    {
+        $this->actingAs($this->userAllowedToDelete(), 'api');
+        $event = $this->createEvent();
+
+        $this->postJson("/api/events/{$event->id}/addendums", ['types' => ['guests'], 'guests_added' => 10])->assertCreated();
+        $this->postJson("/api/events/{$event->id}/addendums", ['notes' => 'Balcão preto'])->assertCreated();
+        $first = EventAddendum::where('number', 1)->sole();
+
+        $this->deleteJson("/api/events/{$event->id}/addendums/{$first->id}")
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'Só o último aditivo do evento pode ser excluído.');
+
+        $this->assertModelExists($first);
+        $this->assertEquals(110, $event->refresh()->event_guests);
+    }
+
+    public function test_deleting_an_addendum_requires_the_permission(): void
+    {
+        $event = $this->createEvent();
+        $this->postJson("/api/events/{$event->id}/addendums", ['types' => ['guests'], 'guests_added' => 10])->assertCreated();
+        $addendum = EventAddendum::sole();
+
+        $this->getJson("/api/events/{$event->id}/addendums")->assertJsonPath('context.can_delete', false);
+        $this->deleteJson("/api/events/{$event->id}/addendums/{$addendum->id}")->assertForbidden();
+
+        $this->assertModelExists($addendum);
+        $this->assertTrue(
+            Role::where('name', 'Admin')->sole()->permissions->contains('slug', EventAddendumService::DELETE_PERMISSION)
+        );
+    }
+
+    public function test_deleting_a_menu_addendum_keeps_the_event_menu(): void
+    {
+        $this->actingAs($this->userAllowedToDelete(), 'api');
+        $event = $this->createEvent();
+
+        $this->postJson("/api/events/{$event->id}/addendums", ['types' => ['menu'], 'menu_modality' => 'Premium'])->assertCreated();
+        $this->deleteJson("/api/events/{$event->id}/addendums/" . EventAddendum::sole()->id)->assertNoContent();
+
+        $event->refresh();
+        $this->assertSame('Premium', $event->contract_print_data['menu_modality']);
+        $this->assertEquals(10200, $event->total_value);
+    }
+
     private function createEvent(string $status = 'Fechado'): Event
     {
         $client = Client::factory()->create(['name' => 'Ana Souza', 'type' => 'pf', 'cpf' => '52998224725', 'cnpj' => null]);
@@ -267,5 +356,16 @@ class EventAddendumTest extends TestCase
         $kit->products()->attach($this->caipirinha, ['ordination' => 1]);
 
         return $event->refresh();
+    }
+
+    private function userAllowedToDelete(): User
+    {
+        $role = Role::create(['name' => 'Excluir aditivos', 'guard_name' => 'api']);
+        $role->permissions()->sync(Permission::where('slug', EventAddendumService::DELETE_PERMISSION)->pluck('id'));
+
+        $user = User::factory()->create();
+        $user->roles()->attach($role->id);
+
+        return $user;
     }
 }

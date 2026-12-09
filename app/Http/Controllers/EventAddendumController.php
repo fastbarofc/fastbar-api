@@ -11,6 +11,7 @@ use App\Services\EventAddendumService;
 use App\Services\EventContractService;
 use App\Services\EventDocumentService;
 use App\Services\FileService;
+use Illuminate\Http\Request;
 
 class EventAddendumController extends Controller
 {
@@ -18,7 +19,7 @@ class EventAddendumController extends Controller
     {
     }
 
-    public function index(Event $event)
+    public function index(Request $request, Event $event)
     {
         $event->load(['eventStatus', 'addendums.user.collaborator']);
 
@@ -26,6 +27,7 @@ class EventAddendumController extends Controller
             'data' => EventAddendumResource::collection($event->addendums->sortByDesc('number')->values()),
             'context' => [
                 'can_create' => EventAddendumService::canCreate($event),
+                'can_delete' => EventAddendumService::canCreate($event) && EventAddendumService::canDelete($request->user()),
                 'statuses' => EventStatus::ALLOWS_ADDENDUM,
                 'guest_unit_value' => (float) $event->guest_unit_value,
                 'event_guests' => (int) $event->event_guests,
@@ -62,6 +64,23 @@ class EventAddendumController extends Controller
             'pdf_url' => $document?->pdf_path ? asset('storage/' . $document->pdf_path) : $pdfUrl,
             'document_id' => $document?->id,
         ], 201);
+    }
+
+    public function destroy(Request $request, Event $event, EventAddendum $addendum)
+    {
+        abort_unless(EventAddendumService::canDelete($request->user()), 403, 'Você não tem permissão para excluir aditivos.');
+
+        $event->load('eventStatus');
+
+        if (!EventAddendumService::canCreate($event)) {
+            return response()->json([
+                'message' => 'O aditivo só pode ser excluído com o evento em ' . implode(', ', EventStatus::ALLOWS_ADDENDUM) . '.',
+            ], 422);
+        }
+
+        $this->addendums->delete($addendum);
+
+        return response()->noContent();
     }
 
     public function pdf(Event $event, EventAddendum $addendum)

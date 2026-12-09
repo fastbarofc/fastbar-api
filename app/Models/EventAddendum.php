@@ -23,12 +23,14 @@ class EventAddendum extends Model
         'document',
         'previous_total',
         'new_total',
+        'value_changes',
         'user_id',
     ];
 
     protected $casts = [
         'types' => 'array',
         'document' => 'array',
+        'value_changes' => 'array',
     ];
 
     public function event()

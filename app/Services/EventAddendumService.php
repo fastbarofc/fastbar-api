@@ -4,13 +4,16 @@ namespace App\Services;
 
 use App\Models\Event;
 use App\Models\EventAddendum;
+use App\Models\EventDocument;
 use App\Models\EventHistory;
 use App\Models\EventStatus;
 use App\Models\Kit;
 use App\Models\Product;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -21,6 +24,10 @@ use Illuminate\Validation\ValidationException;
  */
 class EventAddendumService
 {
+    public const DELETE_PERMISSION = 'eventos-excluir-aditivo';
+
+    private const REVERTIBLE_FIELDS = ['guest_unit_value', 'event_guests', 'addendum_value'];
+
     private const VALUE_LABELS = [
         'guest_unit_value' => 'Valor Unitário por Convidado',
         'event_guests' => 'Quantidade de Convidados',
@@ -42,6 +49,11 @@ class EventAddendumService
     public static function canCreate(Event $event): bool
     {
         return in_array($event->eventStatus?->name, EventStatus::ALLOWS_ADDENDUM, true);
+    }
+
+    public static function canDelete(?User $user): bool
+    {
+        return (bool) $user && ($user->isAdmin() || $user->effectivePermissions()->contains('slug', self::DELETE_PERMISSION));
     }
 
     public static function fileName(EventAddendum $addendum): string
@@ -127,6 +139,7 @@ class EventAddendumService
                 'types' => $types,
                 'previous_total' => $before['total_value'],
                 'new_total' => $after['total_value'],
+                'value_changes' => $this->revertibleChanges($before, $after),
                 'user_id' => Auth::id(),
                 'document' => [
                     'issued_at' => Carbon::now()->toDateString(),
@@ -144,6 +157,7 @@ class EventAddendumService
                 'event_id' => $event->id,
                 'user_id' => Auth::id(),
                 'event_addendum_id' => $addendum->id,
+                'addendum_code' => $addendum->code,
                 'action' => 'updated',
                 'changes' => [
                     ...$this->valueChanges($before, $after),
@@ -152,6 +166,55 @@ class EventAddendumService
             ]);
 
             return $addendum;
+        });
+    }
+
+    /**
+     * Só o último aditivo sai, para o próximo reaproveitar o número sem mudar o
+     * de aditivos já assinados. O cardápio trocado não volta.
+     */
+    public function delete(EventAddendum $addendum): void
+    {
+        DB::transaction(function () use ($addendum) {
+            $event = Event::query()->lockForUpdate()->with('eventBatches')->findOrFail($addendum->event_id);
+
+            if ((int) $addendum->number !== (int) EventAddendum::where('event_id', $event->id)->max('number')) {
+                throw ValidationException::withMessages(['addendum' => 'Só o último aditivo do evento pode ser excluído.']);
+            }
+
+            $before = $this->values($event);
+            $totalsBefore = $event->calculatedTotals();
+
+            foreach ($addendum->value_changes ?? [] as $field => $change) {
+                $value = (float) $event->{$field} - ((float) $change['new'] - (float) $change['old']);
+                $event->{$field} = $field === 'event_guests' ? (int) round($value) : round($value, 2);
+            }
+
+            $this->applyTotals($event, $totalsBefore);
+            $event->save();
+
+            EventHistory::create([
+                'event_id' => $event->id,
+                'user_id' => Auth::id(),
+                'addendum_code' => $addendum->code,
+                'action' => 'deleted',
+                'changes' => $this->valueChanges($before, $this->values($event)),
+            ]);
+
+            // Apagado de vez para o próximo aditivo da aba Documentos ficar com o mesmo número.
+            EventDocument::withTrashed()
+                ->where('source_type', 'addendum')
+                ->where('source_id', $addendum->id)
+                ->get()
+                ->each(function (EventDocument $document) {
+                    if ($document->pdf_path) {
+                        File::delete(storage_path("app/public/{$document->pdf_path}"));
+                    }
+
+                    $document->forceDelete();
+                });
+
+            $addendum->delete();
         });
     }
 
@@ -216,6 +279,19 @@ class EventAddendumService
             'total_value' => (float) $event->total_value,
             'menu_modality' => $event->contract_print_data['menu_modality'] ?? null,
         ];
+    }
+
+    private function revertibleChanges(array $before, array $after): array
+    {
+        $changes = [];
+
+        foreach (self::REVERTIBLE_FIELDS as $field) {
+            if ($before[$field] !== $after[$field]) {
+                $changes[$field] = ['old' => $before[$field], 'new' => $after[$field]];
+            }
+        }
+
+        return $changes;
     }
 
     private function valueChanges(array $before, array $after): array

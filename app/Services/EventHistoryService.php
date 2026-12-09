@@ -658,7 +658,7 @@ class EventHistoryService
     public function getEventHistory(int $eventId, int $perPage = 15)
     {
         return EventHistory::where('event_id', $eventId)
-            ->with(['user.collaborator.sector', 'user.collaborator.sectorOffice', 'addendum'])
+            ->with(['user.collaborator.sector', 'user.collaborator.sectorOffice'])
             ->orderBy('created_at', 'desc')
             ->paginate($perPage);
     }
